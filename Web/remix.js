@@ -18,17 +18,22 @@ async function stopStems(c){
  finally{for(const n of c.sources)try{n.disconnect(c.node)}catch(_){}try{c.node.disconnect()}catch(_){}c.node.port.onmessage=null;}
  return {parts:c.parts,frames:c.frames,rate:c.rate,hasBacking:c.hasBacking,complete:c.closed};
 }
+function hasRecordedBacking(s){if(!s?.hasBacking)return false;const threshold=Math.pow(10,-55/20);for(const p of s.parts)for(let i=2;i<p.length;i+=4)if(Math.max(Math.abs(p[i]),Math.abs(p[i+1]))>=threshold)return true;return false;}
 function stemBuffer(ctx,s,bus){const n=s.frames,buf=ctx.createBuffer(2,n,s.rate);const left=buf.getChannelData(0),right=buf.getChannelData(1);let k=0;
  for(const p of s.parts)for(let i=0;i<p.length&&k<n;i+=4,k++){left[k]=p[i+bus*2];right[k]=p[i+bus*2+1];}return buf;}
 function stemWav(s,bus){const bytes=44+s.frames*6,ab=new ArrayBuffer(bytes),v=new DataView(ab);const four=(at,t)=>{for(let i=0;i<4;i++)v.setUint8(at+i,t.charCodeAt(i));};four(0,"RIFF");v.setUint32(4,bytes-8,true);four(8,"WAVE");four(12,"fmt ");v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,2,true);v.setUint32(24,s.rate,true);v.setUint32(28,s.rate*6,true);v.setUint16(32,6,true);v.setUint16(34,24,true);four(36,"data");v.setUint32(40,bytes-44,true);
  let at=44;for(const p of s.parts)for(let n=0;n<p.length;n+=4)for(let ch=0;ch<2;ch++){const x=Math.max(-1,Math.min(1,p[n+bus*2+ch]||0));let q=Math.round(x*(x<0?8388608:8388607));v.setUint8(at++,q&255);v.setUint8(at++,q>>8&255);v.setUint8(at++,q>>16&255);}return new Blob([ab],{type:"audio/wav"});}
 function saveBlob(blob,name){const u=URL.createObjectURL(blob),a=document.createElement("a");a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),3000);}
 function remixName(t,suffix,ext){return t.filename.replace(/\.[^.]+$/,"")+"-"+suffix+"."+ext;}
+function showSelectedTake(t){
+ const el=$("takePreview");el.pause();el.muted=true;el.controls=false;el.src=t.url;el.load();
+ $("cameraPreview").hidden=true;$("cameraEmpty").hidden=true;$("audioPreviewEmpty").hidden=true;el.hidden=false;$("backLive").hidden=true;$("cameraInfo").textContent=t.filename;$("reviewTransport").hidden=false;
+}
 function selectRemix(t){
  if(remixBusy()||punchBusy())return;stopViewing();reviewTake=t;$("remixPanel").hidden=false;$("remixTitle").textContent=t.filename;$("remixVocal").value=t.vocalDb??-6;$("remixBack").value=t.backDb??-12;$("remixOffset").value=t.offset??0;$("remixVocalOffset").value=t.vocalOffset??0;
- $("remixHint").textContent=t.stems?.hasBacking?"Two independent stereo stems. Change the balance without changing your original take.":t.mixed?"This take contains a pre-mixed return; the embedded vocal and backing cannot be separated.":"Vocal-only take. No separate backing was captured.";
- const usable=!!t.stems?.frames;$("videoRemix").disabled=!usable;$("reviewSeek").max=String(takeDuration(t));$("reviewSeek").value="0";$("reviewEnd").textContent=formatTime(takeDuration(t));$("reviewNow").textContent="00:00";$("punchIn").value="0";$("punchOut").value=String(Math.min(takeDuration(t),15));$("punchIn").max=$("punchOut").max=String(takeDuration(t));syncPunchUI();$("previewRemix").disabled=$("exportRemix").disabled=$("exportVocal").disabled=!usable;$("exportBack").disabled=$("remixBack").disabled=!usable||!t.stems.hasBacking;$("remixMessage").textContent=usable?(t.stems.complete?"Ready. Select Preview mix or export.":"Stem flush was incomplete; verify audio before export."):"No isolated stem data available. Download original video instead.";updateRemixValues();
- $("remixPanel").scrollIntoView?.({behavior:"smooth",block:"nearest"});
+ $("remixHint").textContent=t.stems?.hasBacking?(t.backingSilent?"Warning: backing stem is silent or very quiet. Check the original player and record again.":"Two independent stereo stems. Change the balance without changing your original take."):t.mixed?"This take contains a pre-mixed return; the embedded vocal and backing cannot be separated.":"Vocal-only take. No separate backing was captured.";
+ const usable=!!t.stems?.frames;$("videoRemix").disabled=false;$("reviewSeek").max=String(takeDuration(t));$("reviewSeek").value="0";$("reviewEnd").textContent=formatTime(takeDuration(t));$("reviewNow").textContent="00:00";$("punchIn").value="0";$("punchOut").value=String(Math.min(takeDuration(t),15));$("punchIn").max=$("punchOut").max=String(takeDuration(t));syncPunchUI();$("previewRemix").disabled=$("exportRemix").disabled=$("exportVocal").disabled=!usable;$("exportBack").disabled=$("remixBack").disabled=!usable||!t.stems.hasBacking;$("remixMessage").textContent=usable?(t.stems.complete?"Ready. Select audio or video preview, or export.":"Stem flush was incomplete; verify audio before export."):"No isolated stem data available. Download original video instead.";updateRemixValues();
+ if(currentStep===4)showSelectedTake(t);
 }
 function updateRemixValues(){
  if(!reviewTake)return;
@@ -40,7 +45,7 @@ function updateRemixValues(){
 function initRemix(){
  for(const id of ["remixVocal","remixBack","remixOffset","remixVocalOffset"])$(id).oninput=updateRemixValues;
  $("resetVocalOffset").onclick=()=>{$("remixVocalOffset").value=0;updateRemixValues();};
- $("previewRemix").onclick=()=>startTakePreview("audio");$("videoRemix").onclick=()=>startTakePreview("video");$("pauseRemix").onclick=()=>previewSession?.playing?pauseTakePreview():startTakePreview(previewSession?.mode||"audio");$("stopPreview").onclick=()=>{stopViewing();$("reviewSeek").value=0;updatePlayhead(0);};$("reviewSeek").oninput=()=>{const p=Number($("reviewSeek").value);const was=!!previewSession?.playing;if(was)seekingResume=true;pauseTakePreview();updatePlayhead(p);if(previewSession?.mode==="video")try{$("takePreview").currentTime=p;}catch(e){}};$("reviewSeek").onchange=()=>{if(seekingResume){seekingResume=false;startTakePreview(previewSession?.mode||"audio");}};$("markIn").onclick=()=>{$("punchIn").value=Number($("reviewSeek").value).toFixed(2);syncPunchUI();};$("markOut").onclick=()=>{$("punchOut").value=Number($("reviewSeek").value).toFixed(2);syncPunchUI();};$("punchIn").oninput=$("punchOut").oninput=syncPunchUI;$("punchRecord").onclick=recordPunch;$("punchCancel").onclick=cancelPunch;$("exportRemix").onclick=()=>runRemix(true);$("cancelRemix").onclick=()=>cancelReview();
+ $("previewRemix").onclick=()=>startTakePreview("audio");$("videoRemix").onclick=()=>startTakePreview("video");$("pauseRemix").onclick=()=>previewSession?.playing?pauseTakePreview():startTakePreview(previewSession?.mode||"audio");$("stopPreview").onclick=()=>{stopViewing();if(reviewTake)showSelectedTake(reviewTake);$("reviewSeek").value=0;updatePlayhead(0);};$("reviewSeek").oninput=()=>{const p=Number($("reviewSeek").value);const was=!!previewSession?.playing;if(was)seekingResume=true;pauseTakePreview();updatePlayhead(p);if(previewSession?.mode==="video")try{$("takePreview").currentTime=p;}catch(e){}};$("reviewSeek").onchange=()=>{if(seekingResume){seekingResume=false;startTakePreview(previewSession?.mode||"audio");}};$("markIn").onclick=()=>{$("punchIn").value=Number($("reviewSeek").value).toFixed(2);syncPunchUI();};$("markOut").onclick=()=>{$("punchOut").value=Number($("reviewSeek").value).toFixed(2);syncPunchUI();};$("punchIn").oninput=$("punchOut").oninput=syncPunchUI;$("punchRecord").onclick=recordPunch;$("punchCancel").onclick=cancelPunch;$("exportRemix").onclick=()=>runRemix(true);$("cancelRemix").onclick=()=>cancelReview();
  $("exportVocal").onclick=()=>{if(reviewTake?.stems)saveBlob(stemWav(reviewTake.stems,0),remixName(reviewTake,"vocal","wav"));};
  $("exportBack").onclick=()=>{if(reviewTake?.stems?.hasBacking)saveBlob(stemWav(reviewTake.stems,1),remixName(reviewTake,"backing","wav"));};
 }
@@ -127,7 +132,8 @@ function previewVideoAt(el,t,pos){
  });
 }
 async function startTakePreview(mode){
- const t=reviewTake;if(!t?.stems?.frames||busy())return;
+ const t=reviewTake;if(!t||busy())return;
+ if(!t.stems?.frames){if(mode==="video"){stopViewing();showSelectedTake(t);const el=$("takePreview");el.controls=true;el.muted=false;await el.play().catch(e=>{$("reviewMode").textContent=e.message;});$("reviewMode").textContent="Original video — no isolated stems.";}return;}
  const pos=Math.min(Number($("reviewSeek").value)||0,Math.max(0,takeDuration(t)-.01));
  stopTakePreview();const generation=++previewGeneration;
  const job={mode,playing:false,sources:[],gains:{}};previewSession=job;
