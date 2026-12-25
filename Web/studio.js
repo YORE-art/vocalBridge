@@ -15,23 +15,34 @@ const descriptions={
  system:"Use Windows playback for your accompaniment. Select a separate isolated authorised recording endpoint in Capture setup; there is no automatic desktop-wide capture.",
  local:"Play your own audio or video file here. Optionally add that authorised local file to the recording mix."
 };
-const busy=()=>!!recorder||stopping||remixBusy();
+const busy=()=>!!recorder||stopping||remixBusy()||punchBusy();
+let currentStep=1;
+const stepInfo=[null,["Connect vocal & camera","Open Bridge in your DAW, confirm isolated routing, then connect."],["Connect backing","Choose a source, share its audio, and check the backing meter before recording."],["Record performance","Check both levels. Sing using direct DAW monitoring."],["Edit & export","Choose a take, preview, adjust the mix, or record a vocal retake."]];
+function showStep(n){if(busy()&&n!==currentStep)return;currentStep=Math.max(1,Math.min(4,n));$("workspace").setAttribute("data-step",String(currentStep));$("stepTitle").textContent=stepInfo[currentStep][0];$("stepHint").textContent=stepInfo[currentStep][1];for(let i=1;i<=4;i++)$("step"+i).setAttribute("aria-current",i===currentStep?"step":"false");for(const panel of document.querySelectorAll("[data-steps]")){const on=panel.dataset.steps.split(" ").includes(String(currentStep));panel.classList.toggle("step-hidden",!on);}$("prevStep").disabled=currentStep===1;$("nextStep").disabled=currentStep===4;$("nextStep").textContent=currentStep===4?"Done":("Next: "+["","Backing","Record","Edit"][currentStep]+" →");if(currentStep!==4)stopViewing();else $("reviewTabWarning").hidden=!(sharedTab&&!tabSuppressed);}
+for(let i=1;i<=4;i++)$("step"+i).onclick=()=>showStep(i);$("prevStep").onclick=()=>showStep(currentStep-1);$("nextStep").onclick=()=>{if(currentStep===1&&!connected){message("Connect the vocal input and camera first.");return;}if(currentStep===2&&backingType==="web"&&!backTrack){message("Share a browser tab with audio and check the backing meter first.");return;}showStep(currentStep+1);};
+let backingSignalSeen=false;
+let tabMonitorSource=null,tabMonitorGain=null,tabSuppressed=false,tabMuted=false,tabReviewMute=false;
+function updateTabMonitor(){const level=Number($("tabVolume").value)/100;$("tabVolumeText").textContent=Math.round(level*100)+"%";$("tabMute").textContent=tabMuted?"Unmute":"Mute";$("tabMute").setAttribute("aria-pressed",String(tabMuted));if(tabMonitorGain)tabMonitorGain.gain.setTargetAtTime(tabMuted||tabReviewMute?0:level,audioCtx.currentTime,.015);}
+function muteTabForReview(on){tabReviewMute=on;updateTabMonitor();}
+function detachTabMonitor(){try{tabMonitorSource?.disconnect();tabMonitorGain?.disconnect()}catch(e){}tabMonitorSource=tabMonitorGain=null;tabSuppressed=false;tabMuted=false;}
+async function setupTabMonitor(display){const track=display.getAudioTracks()[0];tabSuppressed=track.getSettings().suppressLocalAudioPlayback===true||display.getVideoTracks()[0]?.getSettings().suppressLocalAudioPlayback===true;$("tabMonitorStatus").textContent=tabSuppressed?"Tab routed here. Playback volume is independent of the recording fader.":"Browser did not confirm suppression of direct playback. Use the original player volume; local monitoring is disabled to avoid doubled audio.";if(tabSuppressed){await ensureContext();tabMonitorSource=audioCtx.createMediaStreamSource(new MediaStream([track]));tabMonitorGain=audioCtx.createGain();tabMonitorGain.gain.value=0;tabMonitorSource.connect(tabMonitorGain);tabMonitorGain.connect(audioCtx.destination);updateTabMonitor();}}
+$("tabVolume").oninput=updateTabMonitor;$("tabMute").onclick=()=>{tabMuted=!tabMuted;updateTabMonitor();};
 function sync(){
  const locked=connected||connecting||busy()||unlocking;
  ["camera","audio","resolution","fps","vocalSource","channelMode","backInput","routeConfirm","unlockInputs"].forEach(id=>$(id).disabled=locked);
  if($("vocalSource").value==="bridge"){$("audio").disabled=true;$("channelMode").disabled=true;$("channelMode").value="stereo";}
  $("connect").disabled=connected||connecting||busy()||unlocking;
- $("captureTab").disabled=connected||connecting||busy()||!!sharedTab; $("releaseTab").disabled=connected||connecting||busy()||!sharedTab; $("tabState").textContent=sharedTab?"Audio tab connected":"Not connected";
+ $("captureTab").disabled=connecting||busy()||!!sharedTab||!!backTrack; $("releaseTab").disabled=connecting||busy()||!sharedTab; $("tabVolume").disabled=!tabMonitorGain;$("tabMute").disabled=!tabMonitorGain; $("tabState").textContent=sharedTab?"Audio tab connected":"Not connected";
  $("emptyConnect").disabled=$("connect").disabled;
  $("disconnect").disabled=!(connected||connecting)||busy();
  $("connect").textContent=connecting?"Waiting for permission…":connected?"Connected":"Connect devices";
- $("record").disabled=!connected||busy()||!$("rights").checked;
- $("backGain").disabled=!(backTrack||(backingType==="local"&&$("mixBacking").checked&&localURL));
+ $("record").disabled=!connected||busy()||!$("rights").checked||(backingType==="web"&&!backTrack);
+ $("backGain").disabled=!(backTrack||sharedTab||(backingType==="local"&&$("mixBacking").checked&&localURL));
  $("backStatus").textContent=backTrack?"CONNECTED":backingType==="local"&&$("mixBacking").checked?"LOCAL FILE": "NONE";
  $("mixHint").textContent=$("vocalSource").value==="mix"?"The vocal fader controls the entire pre-mixed return; individual stems cannot be separated.":"Recording faders do not change the DAW headphone mix. Keep headroom; combined levels can clip.";
  $("stop").disabled=!recorder||stopping;
  ["pro","std","output","recordFormat","takeType","takeName","regionStart","regionEnd","localFile","chooseMedia","startBacking","mixBacking","rights"].forEach(id=>$(id).disabled=busy());
- for(const e of $("sourceButtons").querySelectorAll("button"))e.disabled=busy();
+ for(const e of $("sourceButtons").querySelectorAll("button"))e.disabled=busy()||connecting;
  $("pro").setAttribute("aria-pressed",String(mode==="pro"));$("std").setAttribute("aria-pressed",String(mode==="std"));
  $("internal").hidden=mode==="pro";
  $("headerStatus").textContent=mode==="pro"?"Professional · DAW direct":monitorOn?"Standard · monitor on":"Standard · monitor muted";
@@ -49,6 +60,7 @@ function sync(){
  $("recordFormat").disabled=busy();$("regionFields").hidden=$("takeType").value!=="region";
  $("takeCounter").textContent=takes.length+" take"+(takes.length===1?"":"s");$("takeCount").textContent=String(takes.length);
  document.querySelectorAll(".take-actions button").forEach(b=>b.disabled=busy());
+ syncPunchUI();for(let i=1;i<=4;i++)$("step"+i).disabled=busy()&&i!==currentStep;$("prevStep").disabled=busy()||currentStep===1;$("nextStep").disabled=busy()||currentStep===4;
 }
 function formatTime(seconds){if(!Number.isFinite(seconds))return "00:00";const t=Math.max(0,Math.floor(seconds));return String(Math.floor(t/60)).padStart(2,"0")+":"+String(t%60).padStart(2,"0")}
 function safeName(s){return (s.trim().replace(/[^\p{L}\p{N} _.-]/gu,"_").replace(/[. ]+$/g,"").slice(0,75)||"Live performance")}
@@ -116,19 +128,23 @@ function paintMeters(){
  function loop(){if(!connected||!analyserL||!analyserR)return;const a=peak(analyserL,l),b=channels===1?-120:peak(analyserR,r);
   for(const [side,v] of [["L",a],["R",b]]){$("level"+side).style.width=Math.max(0,Math.min(100,(v+60)*100/60))+"%";$("db"+side).textContent=side==="R"&&channels===1?"N/A":v<=-100?"−∞":v.toFixed(1)}
   const useLocal=backingType==="local"&&$("mixBacking").checked&&!backTrack;const aL=backAnalyserL||(useLocal?localAnalyserL:null),aR=backAnalyserR||(useLocal?localAnalyserR:null);
-  for(const [side,v] of [["L",aL?peak(aL,l):-120],["R",aR&&backChannels!==1?peak(aR,r):-120]]){$("backLevel"+side).style.width=Math.max(0,Math.min(100,(v+60)*100/60))+"%";$("backDb"+side).textContent=side==="R"&&backChannels===1?"N/A":v<=-100?"−∞":v.toFixed(1)}
+  const backL=aL?peak(aL,l):-120,backR=aR&&backChannels!==1?peak(aR,r):-120;
+  if(Math.max(backL,backR)>-70)backingSignalSeen=true;
+  $("backSignal").textContent=backTrack||useLocal?(Math.max(backL,backR)>-70?"Signal received · ready":backingSignalSeen?"Signal received earlier · currently quiet":"No signal yet · play your backing and check this meter"):"No independent backing connected";
+  for(const [side,v] of [["L",backL],["R",backR]]){$("backLevel"+side).style.width=Math.max(0,Math.min(100,(v+60)*100/60))+"%";$("backDb"+side).textContent=side==="R"&&backChannels===1?"N/A":v<=-100?"−∞":v.toFixed(1)}
   raf=requestAnimationFrame(loop);
  }loop();
 }
 function stopViewing(){
- $("takePreview").pause();$("takePreview").removeAttribute("src");$("takePreview").load();$("takePreview").hidden=true;viewed=null;
+ stopTakePreview();
+ $("takePreview").pause();$("takePreview").removeAttribute("src");$("takePreview").load();$("takePreview").hidden=true;$("audioPreviewEmpty").hidden=true;viewed=null;
  $("backLive").hidden=true;$("cameraPreview").hidden=!connected;$("cameraEmpty").hidden=connected;
 }
 $("backLive").onclick=stopViewing;
 function release(){
  if(busy())return;
  if(typeof disconnectBridge==="function")disconnectBridge();
- epoch++;connecting=false;stopMonitor();connected=false;if(raf)cancelAnimationFrame(raf);raf=0;
+ epoch++;connecting=false;detachTabMonitor();stopMonitor();connected=false;if(raf)cancelAnimationFrame(raf);raf=0;
  if(stream)stream.getTracks().forEach(t=>t.stop());backStream?.getTracks().forEach(t=>t.stop());sharedTab?.getTracks().forEach(t=>t.stop());sharedTab=null;
  for(const n of [inputNode,split,analyserL,analyserR,backNode,backSplit,backAnalyserL,backAnalyserR,...routeNodes])try{n?.disconnect()}catch(e){}
  backStream=backTrack=backNode=backSplit=backAnalyserL=backAnalyserR=backChannels=vocalRoute=null;routeNodes=[];$("actualBackChannels").textContent="—";stream=null;videoTrack=null;audioTrack=null;inputNode=null;split=null;analyserL=null;analyserR=null;channels=null;
@@ -137,18 +153,23 @@ function release(){
 }
 $("disconnect").onclick=()=>{release();message("Camera and audio input released.")};
 async function shareAuthorizedTab(){
- if(busy()||connected||connecting||sharedTab)return;
+ if(busy()||connecting||sharedTab||backTrack)return;
  if(!$("rights").checked){message("Confirm you have permission to record the selected audio before sharing a tab.");return;}
  if(!navigator.mediaDevices?.getDisplayMedia){message("Tab audio sharing is unavailable. Use desktop Chrome/Edge over HTTPS, or a separate authorised loopback input.");return;}
  connecting=true;sync();try{
-  const display=await navigator.mediaDevices.getDisplayMedia({video:true,audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},preferCurrentTab:false,selfBrowserSurface:"exclude",systemAudio:"exclude"});
+  const display=await navigator.mediaDevices.getDisplayMedia({video:{displaySurface:"browser"},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,suppressLocalAudioPlayback:true},preferCurrentTab:false,selfBrowserSurface:"exclude",systemAudio:"exclude"});
   if(!display.getAudioTracks().length){display.getTracks().forEach(t=>t.stop());throw Error("No tab audio was shared. Select a browser tab and enable Share tab audio.");}
-  sharedTab=display;for(const t of display.getTracks())t.addEventListener("ended",()=>{if(sharedTab!==display)return;if(recorder){pendingFailure="Shared backing tab disconnected.";stopRecording();}else if(connected){release();message("Backing tab disconnected.");}else{sharedTab=null;display.getTracks().forEach(x=>x.stop());sync();}},{once:true});
-  message("Audio tab connected. Its picture is not recorded; only your camera is used. Now connect DAW return and camera.");
- }catch(e){message("Tab sharing failed: "+e.message);}finally{connecting=false;sync();}
+  if(display.getVideoTracks()[0]?.getSettings().displaySurface&&display.getVideoTracks()[0].getSettings().displaySurface!=="browser"){display.getTracks().forEach(t=>t.stop());throw Error("Select a browser tab, not a window or screen.");}
+  if($("vocalSource").value==="mix"){display.getTracks().forEach(t=>t.stop());throw Error("Use an isolated vocal source first.");}
+  sharedTab=display;await setupTabMonitor(display);if(connected)attachBacking(display);for(const t of display.getTracks())t.addEventListener("ended",()=>{if(sharedTab!==display)return;if(recorder){pendingFailure="Shared backing tab disconnected.";stopRecording();}else{releaseSharedTab();message("Backing tab disconnected.");}},{once:true});
+  message(connected?"Backing connected to its own recording input. Play the tab and check the backing meter.":"Audio tab connected. Connect DAW return and camera next.");
+ }catch(e){releaseSharedTab();message("Tab sharing failed: "+e.message);}finally{connecting=false;sync();}
 }
 $("captureTab").onclick=shareAuthorizedTab;
-$("releaseTab").onclick=()=>{if(connected||busy())return;sharedTab?.getTracks().forEach(t=>t.stop());sharedTab=null;sync();};
+function releaseSharedTab(){const previous=sharedTab;sharedTab=null;backingSignalSeen=false;detachTabMonitor();if(backStream===previous&&previous){for(const node of [backNode,backSplit,backAnalyserL,backAnalyserR])try{node?.disconnect()}catch(e){}backStream=backTrack=backNode=backSplit=backAnalyserL=backAnalyserR=backChannels=null;$("actualBackChannels").textContent="—";}previous?.getTracks().forEach(t=>t.stop());sync();}
+$("releaseTab").onclick=()=>{if(!busy())releaseSharedTab();};
+function attachBacking(second){backingSignalSeen=false;backStream=second;backTrack=second.getAudioTracks()[0];backChannels=backTrack.getSettings().channelCount||null;backNode=audioCtx.createMediaStreamSource(new MediaStream([backTrack]));backSplit=audioCtx.createChannelSplitter(2);backAnalyserL=audioCtx.createAnalyser();backAnalyserR=audioCtx.createAnalyser();backAnalyserL.fftSize=backAnalyserR.fftSize=1024;backNode.connect(backSplit);backSplit.connect(backAnalyserL,0);backSplit.connect(backAnalyserR,1);$("actualBackChannels").textContent=backChannels===2?"2 · reported":backChannels===1?"1 · mono":"Unknown";}
+
 async function connect(){
  if(connected||connecting||busy()||unlocking)return;
  const useBridge=$("vocalSource").value==="bridge";
@@ -180,14 +201,14 @@ async function connect(){
   inputNode.connect(split);split.connect(analyserL,0);split.connect(analyserR,1);
   vocalRoute=inputNode;
   if($("channelMode").value!=="stereo"){const merger=audioCtx.createChannelMerger(2);const index=$("channelMode").value==="right"?1:0;split.connect(merger,index,0);split.connect(merger,index,1);vocalRoute=merger;routeNodes.push(merger)}
-  if(second){backStream=second;backTrack=second.getAudioTracks()[0];backChannels=backTrack.getSettings().channelCount||null;backNode=audioCtx.createMediaStreamSource(new MediaStream([backTrack]));backSplit=audioCtx.createChannelSplitter(2);backAnalyserL=audioCtx.createAnalyser();backAnalyserR=audioCtx.createAnalyser();backAnalyserL.fftSize=backAnalyserR.fftSize=1024;backNode.connect(backSplit);backSplit.connect(backAnalyserL,0);backSplit.connect(backAnalyserR,1);$("actualBackChannels").textContent=backChannels===2?"2 · reported":backChannels===1?"1 · mono":"Unknown"}
+  if(second)attachBacking(second);
   connected=true;connecting=false;stopViewing();$("cameraPreview").muted=true;
   $("cameraPreview").srcObject=new MediaStream([videoTrack]);$("cameraPreview").play().catch(()=>{});
   const vset=vc.getSettings(),aset=ac.getSettings();const videoInfo=(vset.width||"?")+" × "+(vset.height||"?")+" · "+(vset.frameRate?Math.round(vset.frameRate)+" fps":"fps unknown");
   $("actualVideo").textContent=videoInfo;$("cameraInfo").textContent=videoInfo;
   $("actualChannels").textContent=channels===2?"2 · stereo":channels===1?"1 · mono":channels?channels+" · reported":"Unknown";
   $("actualRate").textContent=aset.sampleRate?aset.sampleRate+" Hz (input)":audioCtx.sampleRate+" Hz (context)";
-  for(const t of [...incoming.getTracks(),...(second?.getTracks()||[])])t.addEventListener("ended",()=>{if(token!==epoch)return;if(recorder){pendingFailure="A capture device disconnected.";stopRecording()}else{release();message("Capture device disconnected.")}},{once:true});
+  for(const t of [...incoming.getTracks(),...(second===sharedTab?[]:second?.getTracks()||[])])t.addEventListener("ended",()=>{if(token!==epoch)return;if(recorder){pendingFailure="A capture device disconnected.";stopRecording()}else{release();message("Capture device disconnected.")}},{once:true});
   sync();paintMeters();await enumerate();
   if(token!==epoch)return;
   message("Vocal input: "+(useBridge?"ZI VocalRoom Bridge (processed stereo)":ac.label||"selected endpoint")+". "+(channels===2?"Two channels reported; verify stereo effects.":"Mono or unknown: cannot recover DAW stereo from a dry mic.")+(backTrack?" Separate backing connected: "+(backTrack.label||"selected endpoint"):" No separate backing input connected."));
@@ -195,11 +216,11 @@ async function connect(){
 }
 $("connect").onclick=$("emptyConnect").onclick=connect;
 function chooseSource(t){
- if(busy()||!descriptions[t])return;backingType=t;
+ if(busy()||connecting||!descriptions[t])return;if(t!=="web"&&sharedTab)releaseSharedTab();if(connected&&backTrack&&t!==backingType){message("Release the separate backing input before switching source.");return;}backingType=t;
  for(const b of $("sourceButtons").querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.dataset.source===t));
- $("tabCapturePanel").hidden=t!=="web";
+ $("tabCapturePanel").hidden=t!=="web";$("tabMix").hidden=t!=="web";
  $("sourceDesc").textContent=descriptions[t];$("externalLinks").hidden=t!=="web";$("localPanel").hidden=t!=="local";
- if(t!=="local")backing.pause();if(t!=="web"&&sharedTab&&!connected){sharedTab.getTracks().forEach(track=>track.stop());sharedTab=null;}sync();
+ if(t!=="local")backing.pause();sync();
 }
 for(const b of $("sourceButtons").querySelectorAll("button"))b.onclick=()=>chooseSource(b.dataset.source);
 $("urlForm").onsubmit=e=>{e.preventDefault();try{const u=new URL($("url").value.trim());if(u.protocol!=="https:"||u.username||u.password)throw Error("Use a normal HTTPS URL");const a=document.createElement("a");a.href=u.href;a.target="_blank";a.rel="noopener noreferrer";a.click()}catch(e){message("Invalid web player URL: "+e.message)}};
@@ -207,7 +228,7 @@ $("chooseMedia").onclick=()=>$("localFile").click();
 $("localFile").onchange=()=>{
  const f=$("localFile").files[0];if(!f||busy())return;
  backing.pause();backing.removeAttribute("src");backing.load();if(localURL)URL.revokeObjectURL(localURL);
- localURL=URL.createObjectURL(f);backing.src=localURL;$("mediaName").textContent=f.name;$("localFile").value="";sync();
+ localURL=URL.createObjectURL(f);backing.src=localURL;$("mixBacking").checked=true;$("mediaName").textContent=f.name;$("localFile").value="";sync();
  if(localGain)localGain.gain.value=Number($("backVolume").value)/100;
 };
 backing.volume=Number($("backVolume").value)/100;
@@ -245,19 +266,20 @@ async function finishTake(r){
  clearInterval(tick);clearTimeout(regionTimer);tick=null;regionTimer=null;setTimer();
  const seconds=Math.max(0,(performance.now()-startAt)/1000);const mime=r.mimeType||recordingMeta.mime;
  const capture=recordGraph?.stemCapture;const stems=await stopStems(capture);
- const blob=new Blob(chunks,{type:mime});
+ let blob=new Blob(chunks,{type:mime});if(blob.size&&mime.includes("webm"))blob=await repairWebmDuration(blob,seconds).catch(()=>blob);
  if(blob.size>0){
   const filename=recordingMeta.name+"-"+String(++takeSequence).padStart(2,"0")+(mime.includes("mp4")?".mp4":".webm");
   takes.push({name:recordingMeta.name,filename,blob,url:URL.createObjectURL(blob),seconds,region:recordingMeta.region,saved:false,partial:!!pendingFailure,mime,stems,vocalDb:Number($("vocalGain").value),backDb:Number($("backGain").value),mixed:$("vocalSource").value==="mix",vocalOffset:0,fps:videoTrack?.getSettings()?.frameRate||30,offset:0});
   message((pendingFailure?pendingFailure+" Partial take retained. ":"Take complete. ")+"Open Edit mix to set the vocal/backing balance, or download the original video.");
  }else message(pendingFailure||"No media bytes received. Check devices, encoder and permissions.");
  if(recordingMeta.startedBacking)backing.pause();
- const failure=pendingFailure;detachRecordGraph();recorder=null;stopping=false;chunks=[];recordingMeta=null;pendingFailure="";sync();renderTakes();if(stems?.frames&&blob.size)selectRemix(takes[takes.length-1]);
- if(failure&&[...(stream?.getTracks()||[]),...(backStream?.getTracks()||[])].some(t=>t.readyState==="ended"))release();
+ const failure=pendingFailure;detachRecordGraph();recorder=null;stopping=false;chunks=[];recordingMeta=null;pendingFailure="";sync();renderTakes();if(stems?.frames&&blob.size){showStep(4);selectRemix(takes[takes.length-1]);}
+ if(failure&&stream?.getTracks().some(t=>t.readyState==="ended"))release();else if(failure&&sharedTab&&sharedTab.getTracks().some(t=>t.readyState==="ended"))releaseSharedTab();else if(failure&&backStream?.getTracks().some(t=>t.readyState==="ended"))release();
 }
 async function startRecording(){
  if(!connected||busy()||!$("rights").checked||!videoTrack||!audioTrack)return;
- const token=epoch;let region=null,startedBacking=false,r=null;
+ if(backingType==="web"&&!backTrack){message("No backing audio was connected. Use step 2 to share a browser tab with audio.");return;}
+ stopViewing();const token=epoch;let region=null,startedBacking=false,r=null;
  stopping=true;sync(); // lock controls during encoder preparation
  try{
   if(!window.MediaRecorder)throw Error("MediaRecorder is unavailable. Try current desktop Edge or Chrome.");
@@ -309,12 +331,12 @@ function renderTakes(){
   const item=document.createElement("div");item.className="take-item";
   const detail=document.createElement("div");detail.className="take-detail";
   const name=document.createElement("b");name.textContent=t.filename;const info=document.createElement("small");
-  info.textContent=formatTime(t.seconds)+" · "+(t.blob.size/1024/1024).toFixed(1)+" MB"+(t.region?" · Retake "+t.region.start+"–"+t.region.end+"s":"")+(t.partial?" · Partial":"");detail.append(name,info);
+  info.textContent=formatTime(t.seconds)+" · "+(t.blob.size/1024/1024).toFixed(1)+" MB"+(t.region?" · Retake "+t.region.start+"–"+t.region.end+"s":"")+(t.partial?" · Partial":"")+(t.patched?" · Edited vocal":"");detail.append(name,info);
   const actions=document.createElement("div");actions.className="take-actions";
-  const preview=document.createElement("button");preview.textContent="Preview";preview.onclick=()=>{if(busy())return;stopMonitor();backing.pause();viewed=t;$("cameraPreview").hidden=true;$("cameraEmpty").hidden=true;$("takePreview").src=t.url;$("takePreview").hidden=false;$("backLive").hidden=false;$("takePreview").play().catch(()=>{});message("Reviewing saved capture. Professional DAW output remains independent.")};
-  const save=document.createElement("button");save.textContent=t.saved?"Download again":"Save video";save.className=t.saved?"saved":"primary";
-  save.onclick=()=>{const link=document.createElement("a");link.href=t.url;link.download=t.filename;link.click();t.saved=true;renderTakes();message("Download requested. Confirm the file was saved in your browser downloads.")};
-  const retake=document.createElement("button");retake.textContent="Retake";retake.onclick=()=>{if(busy())return;stopViewing();$("takeType").value="region";$("regionStart").value=t.region?t.region.start:0;$("regionEnd").value=t.region?t.region.end:Math.max(.1,Math.round(t.seconds*10)/10);$("takeName").value=t.name+" retake";sync();message("Adjust the region in Recording options, cue your accompaniment and start a new take. Original remains unchanged.")};
+  const preview=document.createElement("button");preview.textContent="Preview video";preview.onclick=()=>{if(busy())return;selectRemix(t);startTakePreview("video");};
+  const save=document.createElement("button");save.textContent=t.patched?"Export edit":t.saved?"Download again":"Save video";save.className=t.saved?"saved":"primary";
+  save.onclick=()=>{if(t.patched){selectRemix(t);runRemix(true);return;}const link=document.createElement("a");link.href=t.url;link.download=t.filename;link.click();t.saved=true;renderTakes();message("Download requested. Confirm the file was saved in your browser downloads.")};
+  const retake=document.createElement("button");retake.textContent="Vocal retake";retake.onclick=()=>{if(busy())return;selectRemix(t);$("punchIn").focus?.();};
   const edit=document.createElement("button");edit.textContent="Edit mix";edit.className="primary";edit.onclick=()=>selectRemix(t);actions.append(edit,preview,save,retake);item.append(detail,actions);list.append(item);
  }
  const mb=takes.reduce((a,t)=>a+t.blob.size+(t.stems?.frames||0)*16,0)/1024/1024;
@@ -323,4 +345,4 @@ function renderTakes(){
 }
 window.addEventListener("beforeunload",e=>{if(busy()||takes.some(t=>!t.saved||t.stems?.frames)){e.preventDefault();e.returnValue=""}});
 window.addEventListener("pagehide",()=>{if(typeof disconnectBridge==="function")disconnectBridge();stopMonitor();stream?.getTracks().forEach(t=>t.stop());backStream?.getTracks().forEach(t=>t.stop());sharedTab?.getTracks().forEach(t=>t.stop());audioCtx?.close().catch(()=>{});if(localURL)URL.revokeObjectURL(localURL);for(const t of takes)URL.revokeObjectURL(t.url)});
-initRemix();sync();enumerate();
+initRemix();sync();showStep(1);enumerate();
