@@ -26,39 +26,53 @@ function stemWav(s,bus){const bytes=44+s.frames*6,ab=new ArrayBuffer(bytes),v=ne
 function saveBlob(blob,name){const u=URL.createObjectURL(blob),a=document.createElement("a");a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),3000);}
 function remixName(t,suffix,ext){return t.filename.replace(/\.[^.]+$/,"")+"-"+suffix+"."+ext;}
 function showSelectedTake(t){
- const el=$("takePreview");el.pause();el.muted=true;el.controls=false;el.src=t.url;el.load();
+ muteTabForReview(true);const el=$("takePreview");el.pause();el.muted=true;el.controls=false;el.src=t.url;el.load();
  $("cameraPreview").hidden=true;$("cameraEmpty").hidden=true;$("audioPreviewEmpty").hidden=true;el.hidden=false;$("backLive").hidden=true;$("cameraInfo").textContent=t.filename;$("reviewTransport").hidden=false;
 }
 function selectRemix(t){
- if(remixBusy()||punchBusy())return;stopViewing();reviewTake=t;$("remixPanel").hidden=false;$("remixTitle").textContent=t.filename;$("remixVocal").value=t.vocalDb??-6;$("remixBack").value=t.backDb??-12;$("remixOffset").value=t.offset??0;$("remixVocalOffset").value=t.vocalOffset??0;
- $("remixHint").textContent=t.stems?.hasBacking?(t.backingSilent?"Warning: backing stem is silent or very quiet. Check the original player and record again.":"Two independent stereo stems. Change the balance without changing your original take."):t.mixed?"This take contains a pre-mixed return; the embedded vocal and backing cannot be separated.":"Vocal-only take. No separate backing was captured.";
- const usable=!!t.stems?.frames;$("videoRemix").disabled=false;$("reviewSeek").max=String(takeDuration(t));$("reviewSeek").value="0";$("reviewEnd").textContent=formatTime(takeDuration(t));$("reviewNow").textContent="00:00";$("punchIn").value="0";$("punchOut").value=String(Math.min(takeDuration(t),15));$("punchIn").max=$("punchOut").max=String(takeDuration(t));syncPunchUI();$("previewRemix").disabled=$("exportRemix").disabled=$("exportVocal").disabled=!usable;$("exportBack").disabled=$("remixBack").disabled=!usable||!t.stems.hasBacking;$("remixMessage").textContent=usable?(t.stems.complete?"Ready. Select audio or video preview, or export.":"Stem flush was incomplete; verify audio before export."):"No isolated stem data available. Download original video instead.";updateRemixValues();
- if(currentStep===4)showSelectedTake(t);
+ if(remixBusy()||punchBusy())return;stopViewing();reviewTake=t;waveData=makeWavePeaks(t.stems);$("remixPanel").hidden=false;$("remixTitle").textContent=t.filename;$("remixVocal").value=t.vocalDb??-6;$("remixBack").value=t.backDb??-12;$("remixOffset").value=t.offset??0;$("remixVocalOffset").value=t.vocalOffset??0;
+ const usable=!!t.stems?.frames;$("remixHint").textContent=t.backingSilent?"Backing was very quiet or silent in this take.":t.stems?.hasBacking?"Independent vocal and backing":t.mixed?"Pre-mixed audio — independent editing unavailable.":"Vocal-only recording";
+ $("reviewSeek").max=String(takeDuration(t));$("reviewSeek").value="0";$("reviewEnd").textContent=formatTime(takeDuration(t));$("reviewNow").textContent="00:00";$("punchIn").value="0";$("punchOut").value="0";$("punchIn").max=$("punchOut").max=String(takeDuration(t));syncPunchUI();
+ for(const id of ["exportRemix","exportVocal","remixVocal","remixOffset","remixVocalOffset","resetVocalOffset"])$(id).disabled=!usable;
+ $("exportBack").disabled=$("remixBack").disabled=!usable||!t.stems.hasBacking;$("remixMessage").textContent=usable?(t.stems.complete?"":"Stem capture incomplete; check audio before export."):"No isolated stems. Save the original video instead.";
+ updateRemixValues();
+ if(currentStep===4)showSelectedTake(t);$("pauseRemix").disabled=false;$("stopPreview").disabled=false;drawTimeline();
 }
 function updateRemixValues(){
  if(!reviewTake)return;
+ const oldV=reviewTake.vocalOffset||0,oldA=reviewTake.offset||0;
  for(const [id,key,out] of [["remixVocal","vocalDb","remixVocalDb"],["remixBack","backDb","remixBackDb"],["remixOffset","offset","remixOffsetText"],["remixVocalOffset","vocalOffset","remixVocalOffsetText"]]){
   const n=Number($(id).value);reviewTake[key]=n;$(out).textContent=n+((key==="offset"||key==="vocalOffset")?" ms":" dB");
  }
- if(previewSession?.playing){for(const [k,g] of Object.entries(previewSession.gains||{}))g.gain.setTargetAtTime(dbGain(reviewTake[k]),audioCtx.currentTime,.01);}
+ if(previewSession?.playing){for(const [k,g] of Object.entries(previewSession.gains||{}))g.gain.setTargetAtTime(dbGain(reviewTake[k]),audioCtx.currentTime,.01);
+  if(oldA!==reviewTake.offset)reschedulePreviewLanes([0,1]);else if(oldV!==reviewTake.vocalOffset)reschedulePreviewLanes([0]);
+ }
+ drawTimeline();
 }
 function initRemix(){
  for(const id of ["remixVocal","remixBack","remixOffset","remixVocalOffset"])$(id).oninput=updateRemixValues;
  $("resetVocalOffset").onclick=()=>{$("remixVocalOffset").value=0;updateRemixValues();};
- $("previewRemix").onclick=()=>startTakePreview("audio");$("videoRemix").onclick=()=>startTakePreview("video");$("pauseRemix").onclick=()=>previewSession?.playing?pauseTakePreview():startTakePreview(previewSession?.mode||"audio");$("stopPreview").onclick=()=>{stopViewing();if(reviewTake)showSelectedTake(reviewTake);$("reviewSeek").value=0;updatePlayhead(0);};$("reviewSeek").oninput=()=>{const p=Number($("reviewSeek").value);const was=!!previewSession?.playing;if(was)seekingResume=true;pauseTakePreview();updatePlayhead(p);if(previewSession?.mode==="video")try{$("takePreview").currentTime=p;}catch(e){}};$("reviewSeek").onchange=()=>{if(seekingResume){seekingResume=false;startTakePreview(previewSession?.mode||"audio");}};$("markIn").onclick=()=>{$("punchIn").value=Number($("reviewSeek").value).toFixed(2);syncPunchUI();};$("markOut").onclick=()=>{$("punchOut").value=Number($("reviewSeek").value).toFixed(2);syncPunchUI();};$("punchIn").oninput=$("punchOut").oninput=syncPunchUI;$("punchRecord").onclick=recordPunch;$("punchCancel").onclick=cancelPunch;$("exportRemix").onclick=()=>runRemix(true);$("cancelRemix").onclick=()=>cancelReview();
+ $("pauseRemix").onclick=()=>previewSession?.playing||previewSession?.starting?pauseTakePreview():startTakePreview();
+ $("stopPreview").onclick=()=>{stopTakePreview();muteTabForReview(true);if(reviewTake){seekReview(0,false);$("reviewMode").textContent="";}};
+ $("reviewSeek").oninput=()=>{const p=Number($("reviewSeek").value);if(previewSession?.playing||previewSession?.starting){seekingResume=true;pauseTakePreview();}seekReview(p,false);};
+ $("reviewSeek").onchange=()=>{if(seekingResume){seekingResume=false;startTakePreview();}};
+ $("clearSelection").onclick=()=>setSelection(0,0);
+ $("punchIn").oninput=$("punchOut").oninput=()=>{syncPunchUI();drawTimeline();};
+ $("punchRecord").onclick=recordPunch;$("punchCancel").onclick=cancelPunch;$("exportRemix").onclick=()=>runRemix(true);$("cancelRemix").onclick=cancelReview;
  $("exportVocal").onclick=()=>{if(reviewTake?.stems)saveBlob(stemWav(reviewTake.stems,0),remixName(reviewTake,"vocal","wav"));};
  $("exportBack").onclick=()=>{if(reviewTake?.stems?.hasBacking)saveBlob(stemWav(reviewTake.stems,1),remixName(reviewTake,"backing","wav"));};
+ initTimeline();
 }
 function setReviewUI(on,exporting=false){
  $("remixState").textContent=on?(exporting?"EXPORTING":"PREVIEW"):"READY";$("cancelRemix").disabled=!on;$("remixProgress").hidden=!on;
- for(const id of ["previewRemix","videoRemix","pauseRemix","stopPreview","reviewSeek","exportRemix","exportVocal","exportBack","remixFormat","remixOffset","remixVocalOffset","resetVocalOffset","record","disconnect","connect","backLive"])$(id).disabled=on;
+ for(const id of ["pauseRemix","stopPreview","reviewSeek","exportRemix","exportVocal","exportBack","remixFormat","remixOffset","remixVocalOffset","resetVocalOffset","record","disconnect","connect","backLive"])$(id).disabled=on;
  $("remixVocal").disabled=exporting;$("remixBack").disabled=exporting||!reviewTake?.stems?.hasBacking;
  document.querySelectorAll(".take-actions button").forEach(b=>b.disabled=on);
  if(!on){$("exportBack").disabled=!reviewTake?.stems?.hasBacking;sync();}
 }
 function cancelReview(){if(!reviewJob)return;reviewJob.cancelled=true;reviewJob.finish?.(false);}
 async function runRemix(exporting){
- if(!exporting){return startTakePreview("audio");}stopTakePreview();
+ if(!exporting){return startTakePreview();}stopTakePreview();
  const t=reviewTake;if(!t?.stems?.frames||busy()||reviewJob)return;let job={kind:exporting?"export":"preview",cancelled:false,sources:[],gains:{},cleanup:[]};reviewJob=job;setReviewUI(true,exporting);
  const out=$("remixMessage");out.textContent=exporting?"Rendering in real time. Keep this page visible.":"Playing original video with the adjusted stem mix.";
  let el=$("takePreview"),r,mediaStream=null,recParts=[],finishResolve,rafId=0,dest=null,completed=false;
@@ -94,66 +108,91 @@ async function runRemix(exporting){
   if(exporting&&job.recordDone){await job.recordDone;if(ok&&!job.cancelled&&recParts.length){t.saved=true;const mime=r.mimeType,blob=new Blob(recParts,{type:mime});saveBlob(blob,remixName(t,"remix",mime.includes("mp4")?"mp4":"webm"));out.textContent="Remixed video download requested.";}else out.textContent="Export cancelled; original take retained.";}
   else out.textContent=ok?"Preview finished.":"Preview stopped.";
  }catch(e){finish(false);out.textContent=job.cancelled?"Cancelled. Original take retained.":e.message;}
- finally{for(const fn of job.cleanup)fn();reviewJob=null;setReviewUI(false);el.controls=true;el.muted=false;stopViewing();muteTabForReview(false);}
+ finally{for(const fn of job.cleanup)fn();reviewJob=null;setReviewUI(false);el.controls=false;el.muted=true;stopViewing();if(reviewTake&&currentStep===4){showSelectedTake(reviewTake);updatePlayhead(0);$("pauseRemix").disabled=false;$("stopPreview").disabled=false;}muteTabForReview(false);}
 }
 
-// One shared review transport. Audio preview has no video playback; video preview
-// draws the original picture and schedules the independent edited stems.
-let previewSession=null,previewGeneration=0,seekingResume=false,previewRaf=0;
+// A single video transport. Audio buffers are cached per take and played from
+// the picture clock. Changing vocal timing replaces only its scheduled source.
+let previewSession=null,previewGeneration=0,seekingResume=false,previewRaf=0,waveData=null,drag=null;
+const bufferCache=new WeakMap();
 function takeDuration(t){return Math.max(.01,Math.min(t.seconds||Infinity,t.stems?.frames?t.stems.frames/t.stems.rate:Infinity));}
-function updatePlayhead(p){const t=reviewTake;if(!t)return;const pos=Math.max(0,Math.min(takeDuration(t),Number(p)||0));$("reviewSeek").value=String(pos);$("reviewNow").textContent=formatTime(pos);$("reviewEnd").textContent=formatTime(takeDuration(t));}
-function stopPreviewNodes(job){for(const n of job?.sources||[])try{n.stop();n.disconnect()}catch(e){}for(const n of Object.values(job?.gains||{}))try{n.disconnect()}catch(e){}if(job){job.sources=[];job.gains={};}}
+function makeWavePeaks(s,bins=1000){
+ if(!s?.frames)return null;const peaks=[new Float32Array(bins),new Float32Array(bins)];let n=0;
+ for(const part of s.parts)for(let k=0;k<part.length&&n<s.frames;k+=4,n++){const j=Math.min(bins-1,Math.floor(n*bins/s.frames));for(let bus=0;bus<2;bus++){const amp=Math.max(Math.abs(part[k+bus*2]||0),Math.abs(part[k+bus*2+1]||0));if(amp>peaks[bus][j])peaks[bus][j]=amp;}}
+ return peaks;
+}
+function drawTimeline(){
+ const cn=$("waveTimeline"),t=reviewTake;if(!cn?.getContext||!t)return;const rect=cn.getBoundingClientRect();if(rect.width<5||rect.height<5)return;
+ const scale=Math.min(2,window.devicePixelRatio||1),w=rect.width,h=rect.height;if(cn.width!==Math.round(w*scale)||cn.height!==Math.round(h*scale)){cn.width=Math.round(w*scale);cn.height=Math.round(h*scale);}
+ const c=cn.getContext("2d");c.setTransform(scale,0,0,scale,0,0);c.clearRect(0,0,w,h);
+ const left=65,right=w-8,span=right-left,d=takeDuration(t),x=sec=>left+span*sec/d;
+ c.fillStyle="#101e29";c.fillRect(0,0,w,h);c.fillStyle="#0c151d";c.fillRect(left,23,span,h-30);
+ c.font="11px system-ui";c.fillStyle="#94a7b3";c.textBaseline="middle";
+ for(let i=0;i<=4;i++){const pos=d*i/4,px=x(pos);c.fillText(formatTime(pos),Math.max(left,Math.min(right-33,px)),12);c.strokeStyle="#263642";c.beginPath();c.moveTo(px,23);c.lineTo(px,h-7);c.stroke();}
+ const lanes=[{name:"VOCAL",y:51,col:"#77e0c3",shift:((t.offset||0)+(t.vocalOffset||0))/1000},{name:"BACKING",y:107,col:"#8aa9ed",shift:(t.offset||0)/1000}];
+ for(let bus=0;bus<2;bus++){const lane=lanes[bus];c.fillStyle="#99acb5";c.fillText(lane.name,7,lane.y);c.strokeStyle="#293d4b";c.beginPath();c.moveTo(left,lane.y);c.lineTo(right,lane.y);c.stroke();if(!waveData||(bus&&!t.stems?.hasBacking))continue;
+  const arr=waveData[bus];c.save();c.beginPath();c.rect(left,23,span,h-30);c.clip();c.strokeStyle=lane.col;c.beginPath();for(let px=0;px<span;px++){const sec=px/span*d-lane.shift,i=Math.floor(sec/(t.stems.frames/t.stems.rate)*arr.length);if(i<0||i>=arr.length)continue;const amp=Math.min(25,Math.sqrt(arr[i])*27);c.moveTo(left+px,lane.y-amp);c.lineTo(left+px,lane.y+amp);}c.stroke();c.restore();
+ }
+ const a=Number($("punchIn").value),b=Number($("punchOut").value);if(b>a){c.fillStyle="rgba(111,225,199,.19)";c.fillRect(x(a),23,x(b)-x(a),h-30);c.strokeStyle="#77e0c3";c.strokeRect(x(a),23,x(b)-x(a),h-30);}
+ const play=x(Number($("reviewSeek").value)||0);c.strokeStyle="#fff";c.lineWidth=1.5;c.beginPath();c.moveTo(play,23);c.lineTo(play,h-7);c.stroke();
+}
+function setSelection(a,b){if(!reviewTake)return;const d=takeDuration(reviewTake),clamp=v=>Math.max(0,Math.min(Math.floor(d*100)/100,v));$("punchIn").value=clamp(Math.min(a,b)).toFixed(2);$("punchOut").value=clamp(Math.max(a,b)).toFixed(2);syncPunchUI();drawTimeline();}
+function initTimeline(){const cn=$("waveTimeline");const at=e=>{const r=cn.getBoundingClientRect();return Math.max(0,Math.min(1,(e.clientX-r.left-65)/(r.width-73)))*takeDuration(reviewTake);};
+ cn.addEventListener("pointerdown",e=>{if(!reviewTake||busy()||e.button!==0)return;e.preventDefault();pauseTakePreview();const p=at(e);drag={start:p,x:e.clientX};cn.setPointerCapture?.(e.pointerId);});
+ cn.addEventListener("pointermove",e=>{if(!drag)return;if(Math.abs(e.clientX-drag.x)>3)setSelection(drag.start,at(e));});
+ cn.addEventListener("pointerup",e=>{if(!drag)return;const p=at(e),a=drag.start;if(Math.abs(e.clientX-drag.x)<=3)seekReview(p,false);else{setSelection(a,p);seekReview(Math.min(a,p),false);}drag=null;});
+ cn.addEventListener("pointercancel",()=>{drag=null;});
+ cn.addEventListener("keydown",e=>{if(!reviewTake||busy()||!["ArrowLeft","ArrowRight"].includes(e.key))return;e.preventDefault();pauseTakePreview();const p=Number($("reviewSeek").value)||0,q=Math.max(0,Math.min(takeDuration(reviewTake),p+(e.key==="ArrowRight"?.25:-.25)));if(e.shiftKey){const a=Number($("punchIn").value),b=Number($("punchOut").value);setSelection(b>a?(Math.abs(p-a)<.02?b:a):p,q);}seekReview(q,false);});
+ window.addEventListener("resize",drawTimeline);
+}
+function updatePlayhead(p){const t=reviewTake;if(!t)return;const pos=Math.max(0,Math.min(takeDuration(t),Number(p)||0));$("reviewSeek").value=String(pos);$("reviewNow").textContent=formatTime(pos);$("reviewEnd").textContent=formatTime(takeDuration(t));drawTimeline();}
+function seekReview(p,resume){if(!reviewTake)return;const el=$("takePreview");updatePlayhead(p);if(el.readyState>=1)try{el.currentTime=Number($("reviewSeek").value);}catch(_){}if(resume)startTakePreview();}
+function stopLane(job,i){const lane=job?.lanes?.[i];if(!lane)return;const now=audioCtx.currentTime;const dispose=()=>{try{lane.src.disconnect();lane.g.disconnect();}catch(_){}};if(lane.scheduled){try{lane.src.onended=dispose;lane.g.gain.setTargetAtTime(0,now,.003);lane.src.stop(now+.012);}catch(_){dispose();}}else dispose();delete job.lanes[i];delete job.gains[lane.key];}
+function stopPreviewNodes(job){if(!job)return;for(const i of Object.keys(job.lanes||{}))stopLane(job,i);job.lanes={};job.gains={};}
 function stopTakePreview(){
  previewGeneration++;if(previewRaf)cancelAnimationFrame(previewRaf);previewRaf=0;
- const job=previewSession;if(job){stopPreviewNodes(job);$("takePreview").pause();previewSession=null;muteTabForReview(false);}
- $("pauseRemix").disabled=true;$("stopPreview").disabled=true;$("pauseRemix").textContent="Play";$("reviewMode").textContent="Select audio or video preview.";
+ const job=previewSession;if(job){stopPreviewNodes(job);previewSession=null;muteTabForReview(false);}
+ $("takePreview").pause();$("pauseRemix").textContent="▶ Play";$("pauseRemix").disabled=!reviewTake;$("stopPreview").disabled=!reviewTake;$("reviewMode").textContent="";
 }
 function pauseTakePreview(){
- const job=previewSession;if(!job)return;previewGeneration++;if(previewRaf)cancelAnimationFrame(previewRaf);
- stopPreviewNodes(job);$("takePreview").pause();job.playing=false;$("pauseRemix").textContent="Play";$("reviewMode").textContent=job.mode==="video"?"Video paused":"Audio paused";
- // Preserve the playhead and the selected mode. Do not restart shared backing.
+ const job=previewSession;if(!job)return;const p=$("takePreview").currentTime;stopTakePreview();muteTabForReview(true);updatePlayhead(p);
 }
 function timelineSource(t,i,position,when,buf,dest){
  const src=audioCtx.createBufferSource(),g=audioCtx.createGain(),key=i?"backDb":"vocalDb";
- const shift=((t.offset||0)+(i?0:t.vocalOffset||0))/1000;
- src.buffer=buf;g.gain.value=dbGain(t[key]??0);src.connect(g);g.connect(dest);
- const skip=Math.max(0,position-shift);if(skip<buf.duration)src.start(when+Math.max(0,shift-position),skip);
- return {src,g,key};
+ const shift=((t.offset||0)+(i?0:t.vocalOffset||0))/1000;src.buffer=buf;g.gain.value=0;src.connect(g);g.connect(dest);
+ const skip=Math.max(0,position-shift),start=when+Math.max(0,shift-position);
+ if(skip<buf.duration){g.gain.setValueAtTime(0,start);g.gain.setTargetAtTime(dbGain(t[key]??0),start,.003);src.start(start,skip);}
+ return {src,g,key,skip,start,scheduled:skip<buf.duration};
+}
+function reschedulePreviewLanes(indices){
+ const job=previewSession,t=reviewTake;if(!job?.playing||!t||job.raw)return;
+ const pos=$("takePreview").currentTime,when=audioCtx.currentTime+.012;
+ for(const i of indices){if(!job.buffers[i])continue;stopLane(job,i);const lane=timelineSource(t,i,pos+.012,when,job.buffers[i],audioCtx.destination);job.lanes[i]=lane;job.gains[lane.key]=lane.g;}
 }
 function previewVideoAt(el,t,pos){
  return new Promise((resolve,reject)=>{
   let timer;const clean=()=>{clearTimeout(timer);el.removeEventListener("loadedmetadata",meta);el.removeEventListener("seeked",seeked);el.removeEventListener("error",failed);};
-  const failed=()=>{clean();reject(Error("Video cannot be decoded or seeked."));};
-  const seeked=()=>{clean();resolve();};
+  const failed=()=>{clean();reject(Error("Video cannot be decoded or seeked."));};const seeked=()=>{clean();resolve();};
   const meta=()=>{if(Math.abs(el.currentTime-pos)<.02)return seeked();try{el.currentTime=pos;}catch(e){failed();}};
   timer=setTimeout(()=>{if(Math.abs(el.currentTime-pos)<.1)seeked();else failed();},5000);
   el.addEventListener("seeked",seeked);el.addEventListener("error",failed);el.addEventListener("loadedmetadata",meta);
   if(el.getAttribute("src")!==t.url){el.src=t.url;el.load();}else if(el.readyState>=1)meta();
  });
 }
-async function startTakePreview(mode){
+async function startTakePreview(){
  const t=reviewTake;if(!t||busy())return;
- if(!t.stems?.frames){if(mode==="video"){stopViewing();showSelectedTake(t);const el=$("takePreview");el.controls=true;el.muted=false;await el.play().catch(e=>{$("reviewMode").textContent=e.message;});$("reviewMode").textContent="Original video — no isolated stems.";}return;}
- const pos=Math.min(Number($("reviewSeek").value)||0,Math.max(0,takeDuration(t)-.01));
- stopTakePreview();const generation=++previewGeneration;
- const job={mode,playing:false,sources:[],gains:{}};previewSession=job;
- backing.pause();muteTabForReview(true);
- $("pauseRemix").disabled=false;$("stopPreview").disabled=false;$("reviewMode").textContent="Preparing "+mode+" preview…";
- const el=$("takePreview");
- try{
+ const duration=takeDuration(t),requested=Number($("reviewSeek").value)||0,pos=requested>=duration-.02?0:requested;
+ stopTakePreview();const generation=++previewGeneration,job={playing:false,starting:true,lanes:{},gains:{},buffers:[],raw:!t.stems?.frames};previewSession=job;
+ backing.pause();muteTabForReview(true);$("pauseRemix").textContent="❚❚ Pause";$("stopPreview").disabled=false;
+ const el=$("takePreview");try{
   await ensureContext();if(generation!==previewGeneration)return;
-  // Save video playback is exclusive with stem-only preview.
-  el.pause();el.muted=true;el.controls=false;
-  $("cameraPreview").hidden=true;$("cameraEmpty").hidden=true;$("audioPreviewEmpty").hidden=mode!=="audio";$("takePreview").hidden=mode!=="video";$("backLive").hidden=false;
-  if(mode==="video"){await previewVideoAt(el,t,pos);if(generation!==previewGeneration)return;await el.play();if(generation!==previewGeneration){el.pause();return;}}
-  const when=audioCtx.currentTime+.015, startPos=mode==="video"?el.currentTime:pos;
-  const bufs=[stemBuffer(audioCtx,t.stems,0)];if(t.stems.hasBacking)bufs.push(stemBuffer(audioCtx,t.stems,1));
-  for(let i=0;i<bufs.length;i++){const {src,g,key}=timelineSource(t,i,startPos,when,bufs[i],audioCtx.destination);job.sources.push(src);job.gains[key]=g;}
-  job.playing=true;$("pauseRemix").textContent="Pause";$("reviewMode").textContent=mode==="video"?"Video preview · edited sound":"Audio-only preview";
-  const paint=()=>{if(previewGeneration!==generation||!job.playing)return;const p=mode==="video"?el.currentTime:startPos+Math.max(0,audioCtx.currentTime-when);updatePlayhead(p);if(p>=takeDuration(t)-.02||mode==="video"&&el.ended){pauseTakePreview();return;}previewRaf=requestAnimationFrame(paint);};paint();
+  if(!job.raw){let cache=bufferCache.get(t.stems);if(!cache){cache=[stemBuffer(audioCtx,t.stems,0)];if(t.stems.hasBacking)cache.push(stemBuffer(audioCtx,t.stems,1));bufferCache.set(t.stems,cache);}job.buffers=cache;}
+  el.muted=!job.raw;el.controls=false;$("cameraPreview").hidden=true;$("cameraEmpty").hidden=true;$("audioPreviewEmpty").hidden=true;el.hidden=false;$("backLive").hidden=true;
+  await previewVideoAt(el,t,pos);if(generation!==previewGeneration)return;await el.play();if(generation!==previewGeneration){el.pause();return;}
+  job.starting=false;job.playing=true;reschedulePreviewLanes([0,1]);
+  const paint=()=>{if(generation!==previewGeneration||!job.playing)return;updatePlayhead(el.currentTime);if(el.ended||el.currentTime>=duration-.02){stopTakePreview();muteTabForReview(true);updatePlayhead(duration);return;}previewRaf=requestAnimationFrame(paint);};paint();
  }catch(e){if(generation===previewGeneration){stopTakePreview();$("reviewMode").textContent=e.message;}}
 }
-
 // Vocal region replacement is non-destructive: share untouched chunks with the
 // original take and copy only chunks overlapping the punch region.
 let punchJob=null;
@@ -166,9 +205,9 @@ function punchRegion(t,a,b){
 function syncPunchUI(){
  const region=reviewTake&&punchRegion(reviewTake,$("punchIn").value,$("punchOut").value);
  $("punchRecord").disabled=!connected||!$("rights").checked||!region||busy();
- $("punchCancel").disabled=!punchJob;
- for(const id of ["punchIn","punchOut","markIn","markOut"])$(id).disabled=!!punchJob||remixBusy();
- if(!punchJob)$("punchStatus").textContent=!connected?"Connect your vocal input before recording.":!region?"Select a valid 0.1–120 second interval in a take with isolated backing.":"Ready: 1.2 second lead-in, then the selected region. Original picture and backing stay unchanged.";
+ $("punchCancel").disabled=!punchJob;$("punchCancel").hidden=!punchJob;
+ for(const id of ["punchIn","punchOut","clearSelection"])$(id).disabled=!!punchJob||remixBusy();
+ if(!punchJob)$("punchStatus").textContent=!connected?"Connect your vocal input before recording.":!region?"Drag over the waveform to select the phrase to redo (0.1–120 seconds). ":"Ready: 1.2 second lead-in, then the selected region. Original picture and backing stay unchanged.";
 }
 function patchVocal(original,fresh,start,end,lead){
  const s=original.stems,oldRate=s.rate,rate=fresh.rate;
@@ -193,8 +232,8 @@ function cancelPunch(){if(punchJob){punchJob.cancelled=true;punchJob.finish?.();
 async function recordPunch(){
  const t=reviewTake,region=t&&punchRegion(t,$("punchIn").value,$("punchOut").value);
  if(!region||!connected||busy()||!$("rights").checked||!vocalRoute)return;
- stopViewing();muteTabForReview(true);backing.pause();
- const job={cancelled:false,capture:null,source:null,gain:null};punchJob=job;sync();
+ stopTakePreview();showSelectedTake(t);seekReview(region.start,false);muteTabForReview(true);backing.pause();
+ const job={cancelled:false,capture:null,source:null,gain:null,raf:0};punchJob=job;sync();
  let fresh=null;
  try{
   await ensureContext();if(job.cancelled)throw Error("Cancelled");
@@ -207,16 +246,16 @@ async function recordPunch(){
   const cueStart=region.start-lead,shift=(t.offset||0)/1000;
   let skip=Math.max(0,cueStart-shift),when=now+Math.max(0,shift-cueStart);
   startStems(job.capture);if(skip<reference.duration)src.start(when,skip);
-  $("punchStatus").textContent="Recording vocal patch… backing lead-in, selected phrase, then short tail.";
+  const cue=()=>{if(punchJob!==job||job.cancelled)return;const elapsed=audioCtx.currentTime-now;updatePlayhead(Math.max(0,Math.min(region.end,region.start+elapsed-lead)));$("punchStatus").textContent=elapsed<lead?"Get ready · "+Math.max(1,Math.ceil(lead-elapsed))+" s":elapsed<lead+region.duration?"● Recording selected vocal":"Finishing retake…";job.raf=requestAnimationFrame(cue);};cue();
   await new Promise(resolve=>{const timer=setTimeout(resolve,Math.ceil((lead+region.duration+tail)*1000));job.finish=()=>{clearTimeout(timer);resolve();};});
-  fresh=await stopStems(job.capture);job.capture=null;
+  if(job.raf)cancelAnimationFrame(job.raf);fresh=await stopStems(job.capture);job.capture=null;
   if(job.cancelled||!audioTrack||audioTrack.readyState==="ended")throw Error("Retake cancelled or input disconnected.");
   const edited=patchVocal(t,fresh,region.start,region.end,lead);
   const name=t.name+" · vocal edit "+(++takeSequence);
   const newTake={...t,name,filename:t.filename.replace(/\.[^.]+$/,"")+"-vocal-edit-"+takeSequence+"."+ (t.mime.includes("mp4")?"mp4":"webm"),stems:edited,saved:false,patched:true,region:{start:region.start,end:region.end}};
-  takes.push(newTake);punchJob=null;renderTakes();selectRemix(newTake);message("Vocal replacement saved as a new take. Preview and export it; original is unchanged.");
- }catch(e){if(job.capture)await stopStems(job.capture);$("punchStatus").textContent=job.cancelled?"Retake cancelled. Original retained.":e.message;}
- finally{try{job.source?.stop();job.source?.disconnect();job.gain?.disconnect();}catch(e){}punchJob=null;muteTabForReview(false);sync();}
+  takes.push(newTake);punchJob=null;renderTakes();selectRemix(newTake);message("Vocal replacement saved as a new take. Play and export it; original is unchanged.");
+ }catch(e){if(job.capture)await stopStems(job.capture);message(job.cancelled?"Retake cancelled. Original retained.":"Retake failed: "+e.message);}
+ finally{if(job.raf)cancelAnimationFrame(job.raf);try{job.source?.stop();job.source?.disconnect();job.gain?.disconnect();}catch(e){}punchJob=null;muteTabForReview(currentStep===4);sync();}
 }
 
 // MediaRecorder WebM commonly has an unknown-size Segment and missing Duration.

@@ -23,14 +23,37 @@ const busy=()=>!!recorder||stopping||remixBusy()||punchBusy();
 let currentStep=1;
 const stepInfo=[null,["Connect vocal & camera","Open Bridge in your DAW, confirm isolated routing, then connect."],["Connect backing","Choose a source, share its audio, and check the backing meter before recording."],["Record performance","Check both levels. Sing using direct DAW monitoring."],["Edit & export","Choose a take, preview, adjust the mix, or record a vocal retake."]];
 function showStep(n){if((busy()||connecting)&&n!==currentStep)return;if(n===3&&(!connected||!backingReady())){message(!connected?"Connect vocal and camera first.":backingRequirement());n=connected?2:1;}currentStep=Math.max(1,Math.min(4,n));$("workspace").setAttribute("data-step",String(currentStep));$("stepTitle").textContent=stepInfo[currentStep][0];$("stepHint").textContent=stepInfo[currentStep][1];for(let i=1;i<=4;i++)$("step"+i).setAttribute("aria-current",i===currentStep?"step":"false");for(const panel of document.querySelectorAll("[data-steps]")){const on=panel.dataset.steps.split(" ").includes(String(currentStep));panel.classList.toggle("step-hidden",!on);}$("prevStep").disabled=currentStep===1;$("nextStep").disabled=currentStep===4;$("nextStep").textContent=currentStep===4?"Done":("Next: "+["","Backing","Record","Edit"][currentStep]+" →");$("stageTitle").textContent=currentStep===4?"Take preview":"Live capture";$("reviewTransport").hidden=currentStep!==4||!reviewTake;
- if(currentStep!==4){stopViewing();if(connected){const vs=videoTrack?.getSettings()||{};$("cameraInfo").textContent=(vs.width||"?")+" × "+(vs.height||"?");}}else {$("reviewTabWarning").hidden=!(sharedTab&&!tabSuppressed);if(reviewTake)showSelectedTake(reviewTake); }}
+ if(currentStep!==4){stopViewing();muteTabForReview(false);if(connected){const vs=videoTrack?.getSettings()||{};$("cameraInfo").textContent=(vs.width||"?")+" × "+(vs.height||"?");}}else {$("reviewTabWarning").hidden=!(sharedTab&&!tabSuppressed);if(reviewTake)showSelectedTake(reviewTake); }}
 for(let i=1;i<=4;i++)$("step"+i).onclick=()=>showStep(i);$("prevStep").onclick=()=>showStep(currentStep-1);$("nextStep").onclick=()=>{if(currentStep===1&&!connected){message("Connect the vocal input and camera first.");return;}if(currentStep===2&&!backingReady()){message(backingRequirement());return;}showStep(currentStep+1);};
 let backingSignalSeen=false;
 let tabMonitorSource=null,tabMonitorGain=null,tabSuppressed=false,tabMuted=false,tabReviewMute=false;
 function updateTabMonitor(){const level=Number($("tabVolume").value)/100;$("tabVolumeText").textContent=Math.round(level*100)+"%";$("tabMute").textContent=tabMuted?"Unmute":"Mute";$("tabMute").setAttribute("aria-pressed",String(tabMuted));if(tabMonitorGain)tabMonitorGain.gain.setTargetAtTime(tabMuted||tabReviewMute?0:level,audioCtx.currentTime,.015);}
 function muteTabForReview(on){tabReviewMute=on;updateTabMonitor();}
-function detachTabMonitor(){try{tabMonitorSource?.disconnect();tabMonitorGain?.disconnect()}catch(e){}tabMonitorSource=tabMonitorGain=null;tabSuppressed=false;tabMuted=false;}
-async function setupTabMonitor(display){const track=display.getAudioTracks()[0];tabSuppressed=track.getSettings().suppressLocalAudioPlayback===true||display.getVideoTracks()[0]?.getSettings().suppressLocalAudioPlayback===true;$("tabMonitorStatus").textContent=tabSuppressed?"Tab routed here. Playback volume is independent of the recording fader.":"Browser did not confirm suppression of direct playback. Use the original player volume; local monitoring is disabled to avoid doubled audio.";if(tabSuppressed){await ensureContext();tabMonitorSource=audioCtx.createMediaStreamSource(new MediaStream([track]));tabMonitorGain=audioCtx.createGain();tabMonitorGain.gain.value=0;tabMonitorSource.connect(tabMonitorGain);tabMonitorGain.connect(audioCtx.destination);updateTabMonitor();}}
+function detachTabMonitor(){try{tabMonitorSource?.disconnect();tabMonitorGain?.disconnect()}catch(e){}tabMonitorSource=tabMonitorGain=null;tabSuppressed=false;tabMuted=false;tabReviewMute=false;}
+async function enableTabPlayback(display){
+ if(tabMonitorGain)return;await ensureContext();if(sharedTab!==display)return;
+ const track=display.getAudioTracks()[0];tabMonitorSource=audioCtx.createMediaStreamSource(new MediaStream([track]));
+ tabMonitorGain=audioCtx.createGain();tabMonitorGain.gain.value=0;tabMonitorSource.connect(tabMonitorGain);tabMonitorGain.connect(audioCtx.destination);updateTabMonitor();
+}
+async function setupTabMonitor(display){
+ const track=display.getAudioTracks()[0],setting=track.getSettings().suppressLocalAudioPlayback;
+ tabSuppressed=setting===true||display.getVideoTracks()[0]?.getSettings().suppressLocalAudioPlayback===true;
+ // Some Chromium builds advertise the constraint but omit it from getSettings.
+ // Apply it directly to the captured track when possible, never assume if rejected.
+ if(!tabSuppressed&&navigator.mediaDevices.getSupportedConstraints?.().suppressLocalAudioPlayback&&typeof track.applyConstraints==="function"){
+  try{await track.applyConstraints({suppressLocalAudioPlayback:true});tabSuppressed=track.getSettings().suppressLocalAudioPlayback!==false;}catch(_){}
+ }
+ $("tabMonitorOverride").checked=false;
+ $("tabMonitorFallback").hidden=tabSuppressed;
+ $("tabMonitorStatus").textContent=tabSuppressed?"Playback routed through VocalRoom. Change headphone volume during recording.":"Browser did not confirm suppression. If the original tab is inaudible, enable playback here; otherwise use its own volume.";
+ if(tabSuppressed)await enableTabPlayback(display);
+}
+$("tabMonitorOverride").onchange=async()=>{
+ if(!sharedTab)return;
+ if($("tabMonitorOverride").checked){try{await enableTabPlayback(sharedTab);$("tabMonitorStatus").textContent="Captured tab playback enabled. If you hear double audio, turn it off."; }catch(e){$("tabMonitorOverride").checked=false;message("Playback could not be enabled: "+e.message);}}
+ else if(!tabSuppressed){try{tabMonitorSource?.disconnect();tabMonitorGain?.disconnect();}catch(e){}tabMonitorSource=tabMonitorGain=null;$("tabMonitorStatus").textContent="Original player controls the headphone volume.";}
+ sync();
+};
 $("tabVolume").oninput=updateTabMonitor;$("tabMute").onclick=()=>{tabMuted=!tabMuted;updateTabMonitor();};
 function sync(){
  const locked=connected||connecting||busy()||unlocking;
@@ -43,14 +66,14 @@ function sync(){
  $("connectBacking").disabled=!connected||connecting||busy()||!!backTrack||!$("backInput").value||!endpointMode();
  $("refreshBacking").disabled=connecting||busy();$("releaseBacking").disabled=connecting||busy()||!backTrack||!!sharedTab;
  $("url").disabled=connecting||busy();$("openWebsite").disabled=connecting||busy()||!validWebsiteURL();
- $("tabMix").hidden=!sharedTab;
+ $("tabMix").hidden=!sharedTab;$("localMonitorMix").hidden=backingType!=="local"||!localURL;$("endpointMonitorNote").hidden=!endpointMode();
  $("emptyConnect").disabled=$("connect").disabled;
  $("disconnect").disabled=!(connected||connecting)||busy();
  $("connect").textContent=connecting?"Waiting for permission…":connected?"Connected":"Connect devices";
  $("record").disabled=!connected||connecting||busy()||!$("rights").checked||!backingReady();
  $("backGain").disabled=!(backTrack||sharedTab||(backingType==="local"&&$("mixBacking").checked&&localURL));
  $("backStatus").textContent=backTrack?(backingSignalSeen?"VERIFIED":"CHECK SIGNAL"):backingType==="local"&&localURL?"LOCAL FILE": "NONE";
- $("mixHint").textContent=$("vocalSource").value==="mix"?"The vocal fader controls the entire pre-mixed return; individual stems cannot be separated.":"Recording faders do not change the DAW headphone mix. Keep headroom; combined levels can clip.";
+ $("mixHint").textContent=$("vocalSource").value==="mix"?"The vocal fader controls the entire pre-mixed return; individual stems cannot be separated.":"Recording faders set video mix. The headphone playback control changes your backing listening level independently.";
  $("stop").disabled=!recorder||stopping;
  ["pro","std","output","recordFormat","takeType","takeName","regionStart","regionEnd","localFile","chooseMedia","startBacking","mixBacking","rights"].forEach(id=>$(id).disabled=busy());
  for(const e of $("sourceButtons").querySelectorAll("button"))e.disabled=busy()||connecting;
@@ -305,7 +328,7 @@ async function finishTake(r){
 async function startRecording(){
  if(!connected||busy()||connecting||!$("rights").checked||!videoTrack||!audioTrack)return;
  if(!backingReady()){message(backingRequirement());showStep(2);return;}
- stopViewing();const token=epoch;let region=null,startedBacking=false,r=null;
+ stopViewing();muteTabForReview(false);const token=epoch;let region=null,startedBacking=false,r=null;
  stopping=true;sync(); // lock controls during encoder preparation
  try{
   if(!window.MediaRecorder)throw Error("MediaRecorder is unavailable. Try current desktop Edge or Chrome.");
@@ -359,11 +382,11 @@ function renderTakes(){
   const name=document.createElement("b");name.textContent=t.filename;const info=document.createElement("small");
   info.textContent=formatTime(t.seconds)+" · "+(t.blob.size/1024/1024).toFixed(1)+" MB"+(t.region?" · Retake "+t.region.start+"–"+t.region.end+"s":"")+(t.partial?" · Partial":"")+(t.patched?" · Edited vocal":"");detail.append(name,info);
   const actions=document.createElement("div");actions.className="take-actions";
-  const preview=document.createElement("button");preview.textContent="Preview video";preview.onclick=()=>{if(busy())return;selectRemix(t);startTakePreview("video");};
+  
   const save=document.createElement("button");save.textContent=t.patched?"Export edit":t.saved?"Download again":"Save video";save.className=t.saved?"saved":"primary";
   save.onclick=()=>{if(t.patched){selectRemix(t);runRemix(true);return;}const link=document.createElement("a");link.href=t.url;link.download=t.filename;link.click();t.saved=true;renderTakes();message("Download requested. Confirm the file was saved in your browser downloads.")};
-  const retake=document.createElement("button");retake.textContent="Vocal retake";retake.onclick=()=>{if(busy())return;selectRemix(t);$("punchIn").focus?.();};
-  const edit=document.createElement("button");edit.textContent="Edit mix";edit.className="primary";edit.onclick=()=>selectRemix(t);actions.append(edit,preview,save,retake);item.append(detail,actions);list.append(item);
+  
+  const edit=document.createElement("button");edit.textContent="Edit mix";edit.className="primary";edit.onclick=()=>selectRemix(t);actions.append(edit,save);item.append(detail,actions);list.append(item);
  }
  const mb=takes.reduce((a,t)=>a+t.blob.size+(t.stems?.frames||0)*16,0)/1024/1024;
  $("memoryInfo").textContent=mb.toFixed(1)+" MB in this session. Keep the window open until each video has downloaded.";
