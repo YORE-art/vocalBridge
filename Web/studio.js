@@ -26,6 +26,7 @@ function showStep(n){if((busy()||connecting)&&n!==currentStep)return;if(n===3&&(
  if(currentStep!==4){stopViewing();muteTabForReview(false);if(connected){const vs=videoTrack?.getSettings()||{};$("cameraInfo").textContent=(vs.width||"?")+" × "+(vs.height||"?");}}else {$("reviewTabWarning").hidden=!(sharedTab&&!tabSuppressed);if(reviewTake)showSelectedTake(reviewTake); }}
 for(let i=1;i<=4;i++)$("step"+i).onclick=()=>showStep(i);$("prevStep").onclick=()=>showStep(currentStep-1);$("nextStep").onclick=()=>{if(currentStep===1&&!connected){message("Connect the vocal input and camera first.");return;}if(currentStep===2&&!backingReady()){message(backingRequirement());return;}showStep(currentStep+1);};
 let backingSignalSeen=false;
+let tabPending=false,tabRequest=0,tabError="",tabBasicRetry=false;
 let tabMonitorSource=null,tabMonitorGain=null,tabSuppressed=false,tabMuted=false,tabReviewMute=false;
 function updateTabMonitor(){const level=Number($("tabVolume").value)/100;$("tabVolumeText").textContent=Math.round(level*100)+"%";$("tabMute").textContent=tabMuted?"Unmute":"Mute";$("tabMute").setAttribute("aria-pressed",String(tabMuted));if(tabMonitorGain)tabMonitorGain.gain.setTargetAtTime(tabMuted||tabReviewMute?0:level,audioCtx.currentTime,.015);}
 function muteTabForReview(on){tabReviewMute=on;updateTabMonitor();}
@@ -38,11 +39,8 @@ async function enableTabPlayback(display){
 async function setupTabMonitor(display){
  const track=display.getAudioTracks()[0],setting=track.getSettings().suppressLocalAudioPlayback;
  tabSuppressed=setting===true||display.getVideoTracks()[0]?.getSettings().suppressLocalAudioPlayback===true;
- // Some Chromium builds advertise the constraint but omit it from getSettings.
- // Apply it directly to the captured track when possible, never assume if rejected.
- if(!tabSuppressed&&navigator.mediaDevices.getSupportedConstraints?.().suppressLocalAudioPlayback&&typeof track.applyConstraints==="function"){
-  try{await track.applyConstraints({suppressLocalAudioPlayback:true});tabSuppressed=track.getSettings().suppressLocalAudioPlayback!==false;}catch(_){}
- }
+ // Never block the capture connection on optional monitor configuration.
+ if(sharedTab!==display)return;
  $("tabMonitorOverride").checked=false;
  $("tabMonitorFallback").hidden=tabSuppressed;
  $("tabMonitorStatus").textContent=tabSuppressed?"Playback routed through VocalRoom. Change headphone volume during recording.":"Browser did not confirm suppression. If the original tab is inaudible, enable playback here; otherwise use its own volume.";
@@ -60,8 +58,14 @@ function sync(){
  ["camera","audio","resolution","fps","vocalSource","channelMode","routeConfirm","unlockInputs"].forEach(id=>$(id).disabled=locked);
  if($("vocalSource").value==="bridge"){$("audio").disabled=true;$("channelMode").disabled=true;$("channelMode").value="stereo";}
  $("connect").disabled=connected||connecting||busy()||unlocking;
- $("captureTab").disabled=connecting||busy()||!!sharedTab||backingType!=="web"; $("releaseTab").disabled=connecting||busy()||!sharedTab; $("tabVolume").disabled=!tabMonitorGain;$("tabMute").disabled=!tabMonitorGain; $("tabState").textContent=sharedTab?(backingSignalSeen?"✓ Audio received — ready to record":"Audio track connected — play the tab to verify sound"):"Not connected";
- $("tabState").setAttribute("data-state",sharedTab?(backingSignalSeen?"ready":"warning"):"");
+ $("captureTab").disabled=(connecting&&!tabPending)||tabPending||busy()||backingType!=="web";
+ $("captureTab").textContent=tabPending?"Waiting for browser…":sharedTab?"Choose another tab":"Share tab audio";
+ $("cancelTabShare").hidden=!tabPending;$("releaseTab").disabled=tabPending||connecting||busy()||!sharedTab;
+ $("tabVolume").disabled=!tabMonitorGain;$("tabMute").disabled=!tabMonitorGain;
+ $("tabRetry").hidden=!tabBasicRetry||tabPending||!!sharedTab;
+ $("basicTabShare").disabled=connecting||busy()||tabPending;
+ $("tabState").textContent=tabPending?"Choose a browser tab in the sharing dialog and enable Share tab audio. If no dialog opens, cancel the request and retry basic sharing.":sharedTab?(backingSignalSeen?"✓ Audio received — ready to record":"Audio track connected — play the tab to verify sound"):tabError||(!$("rights").checked?"Confirm recording permission above before sharing.":"Ready — click Share tab audio.");
+ $("tabState").setAttribute("data-state",sharedTab&&backingSignalSeen?"ready":tabPending||tabError||sharedTab?"warning":"");
  $("backInput").disabled=connecting||busy()||!!backTrack;
  $("connectBacking").disabled=!connected||connecting||busy()||!!backTrack||!$("backInput").value||!endpointMode();
  $("refreshBacking").disabled=connecting||busy();$("releaseBacking").disabled=connecting||busy()||!backTrack||!!sharedTab;
@@ -177,7 +181,7 @@ function stopViewing(){
 }
 $("backLive").onclick=stopViewing;
 function release(){
- if(busy())return;
+ if(busy())return;if(tabPending)cancelTabRequest();
  if(typeof disconnectBridge==="function")disconnectBridge();
  epoch++;connecting=false;releaseBackingSource();stopMonitor();connected=false;if(raf)cancelAnimationFrame(raf);raf=0;
  if(stream)stream.getTracks().forEach(t=>t.stop());backStream?.getTracks().forEach(t=>t.stop());sharedTab?.getTracks().forEach(t=>t.stop());sharedTab=null;
@@ -187,22 +191,48 @@ function release(){
  $("safe").checked=false;resetMeter();sync();
 }
 $("disconnect").onclick=()=>{release();message("Camera and audio input released.")};
-async function shareAuthorizedTab(){
- if(busy()||connecting||sharedTab||backingType!=="web")return;
- if(backTrack)releaseBackingSource();
- if(!$("rights").checked){message("Confirm you have permission to record the selected audio before sharing a tab.");return;}
- if(!navigator.mediaDevices?.getDisplayMedia){message("Tab audio sharing is unavailable. Use desktop Chrome/Edge over HTTPS, or a separate authorised loopback input.");return;}
- connecting=true;sync();try{
-  const display=await navigator.mediaDevices.getDisplayMedia({video:{displaySurface:"browser"},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,suppressLocalAudioPlayback:true},preferCurrentTab:false,selfBrowserSurface:"exclude",systemAudio:"exclude"});
-  if(!display.getAudioTracks().length){display.getTracks().forEach(t=>t.stop());throw Error("No tab audio was shared. Select a browser tab and enable Share tab audio.");}
-  if(display.getVideoTracks()[0]?.getSettings().displaySurface&&display.getVideoTracks()[0].getSettings().displaySurface!=="browser"){display.getTracks().forEach(t=>t.stop());throw Error("Select a browser tab, not a window or screen.");}
-  if($("vocalSource").value==="mix"){display.getTracks().forEach(t=>t.stop());throw Error("Use an isolated vocal source first.");}
-  sharedTab=display;await setupTabMonitor(display);if(connected)attachBacking(display);else watchBacking(display);
-  message(connected?"Backing connected to its own recording input. Play the tab and check the backing meter.":"Audio tab connected. Connect DAW return and camera next.");
- }catch(e){releaseSharedTab();message("Tab sharing failed: "+e.message);}finally{connecting=false;sync();}
+function setTabError(text,retry=false){tabError=text;tabBasicRetry=retry;message(text);sync();}
+function tabErrorMessage(e){const name=e?.name||"Error",detail=e?.message||"";
+ if(name==="NotAllowedError")return "Sharing cancelled or denied. Click Share tab audio again and allow the browser picker. If the browser blocks it, check site permissions.";
+ if(name==="InvalidStateError")return "The browser requires a direct click in its active window. Return to this tab, then press Share tab audio again.";
+ if(name==="NotReadableError"||name==="AbortError")return "The browser could not capture that tab. Try another tab, close any old sharing session, or retry basic sharing.";
+ if(name==="NotFoundError")return "No shareable tab was available. Open a backing player in another browser tab first.";
+ return name+": "+(detail||"Unable to share tab audio.");
 }
-$("captureTab").onclick=shareAuthorizedTab;
-function releaseBackingSource(){const previous=backStream,tab=sharedTab;sharedTab=null;backStream=null;backTrack=null;backingSignalSeen=false;detachTabMonitor();for(const node of [backNode,backSplit,backAnalyserL,backAnalyserR])try{node?.disconnect()}catch(e){}backNode=backSplit=backAnalyserL=backAnalyserR=backChannels=null;previous?.getTracks().forEach(t=>t.stop());if(tab!==previous)tab?.getTracks().forEach(t=>t.stop());$("actualBackChannels").textContent="—";$("backSignal").textContent="No independent backing connected";sync();}
+function cancelTabRequest(){if(!tabPending)return;tabRequest++;tabPending=false;connecting=false;setTabError("Request cancelled. Close any open browser sharing dialog and click Share tab audio again.",true);}
+async function shareAuthorizedTab(basic=false){
+ if(busy()||connecting||tabPending||backingType!=="web"){setTabError("Finish the current operation before sharing a tab.");return;}
+ if(!$("rights").checked){setTabError("Tick the recording permission checkbox above first.");$("rights").focus?.();return;}
+ if(!navigator.mediaDevices?.getDisplayMedia){setTabError("Tab sharing is unavailable in this browser context. Open the plugin page in desktop Edge or Chrome.");return;}
+ if($( "vocalSource").value==="mix"){setTabError("Use an isolated vocal source, not a pre-mixed return.");return;}
+ if(backTrack||sharedTab)releaseBackingSource();
+ tabError="";tabBasicRetry=false;const request=++tabRequest;tabPending=true;connecting=true;sync();message("Waiting for browser tab sharing permission.");
+ let display=null;
+ try{
+  // Keep the call directly in the click event; never await another operation first.
+  // Basic capture is an explicit new click because failed calls consume user activation.
+  const constraints=basic?{video:true,audio:true}:{video:{displaySurface:"browser"},audio:{suppressLocalAudioPlayback:true},selfBrowserSurface:"exclude"};
+  display=await navigator.mediaDevices.getDisplayMedia(constraints);
+  if(request!==tabRequest){display.getTracks().forEach(t=>t.stop());return;}
+  if(!display.getAudioTracks().some(t=>t.readyState==="live"))throw Error("No tab audio was shared. Select a browser tab and enable Share tab audio in the picker.");
+  if(display.getVideoTracks()[0]?.getSettings().displaySurface&&display.getVideoTracks()[0].getSettings().displaySurface!=="browser")throw Error("Select a browser tab, not a window or screen.");
+  sharedTab=display;if(connected)attachBacking(display);else watchBacking(display);
+  // Release capture controls immediately. Monitoring failures cannot discard a valid audio track.
+  tabPending=false;connecting=false;sync();
+  message(connected?"Tab audio connected. Play the tab and check the backing meter.":"Tab audio connected. Connect your vocal and camera next.");
+  // Resolve the recording graph without waiting for monitor output or audio-context resume.
+  setupTabMonitor(display).then(()=>{if(sharedTab===display)sync();}).catch(e=>{if(sharedTab!==display)return;$("tabMonitorFallback").hidden=false;$("tabMonitorStatus").textContent="Audio capture is connected. Headphone playback setup failed: "+e.message;sync();});
+ }catch(e){
+  if(display&&sharedTab!==display)display.getTracks().forEach(t=>t.stop());
+  if(request!==tabRequest)return;
+  if(sharedTab===display&&display)releaseSharedTab();
+  tabPending=false;connecting=false;setTabError("Tab sharing failed: "+tabErrorMessage(e),true);
+ }finally{if(request===tabRequest){tabPending=false;connecting=false;sync();}}
+}
+$("captureTab").onclick=()=>shareAuthorizedTab(false);
+$("basicTabShare").onclick=()=>shareAuthorizedTab(true);
+$("cancelTabShare").onclick=cancelTabRequest;
+function releaseBackingSource(){const previous=backStream,tab=sharedTab;tabError="";tabBasicRetry=false;sharedTab=null;backStream=null;backTrack=null;backingSignalSeen=false;detachTabMonitor();for(const node of [backNode,backSplit,backAnalyserL,backAnalyserR])try{node?.disconnect()}catch(e){}backNode=backSplit=backAnalyserL=backAnalyserR=backChannels=null;previous?.getTracks().forEach(t=>t.stop());if(tab!==previous)tab?.getTracks().forEach(t=>t.stop());$("actualBackChannels").textContent="—";$("backSignal").textContent="No independent backing connected";sync();}
 function releaseSharedTab(){releaseBackingSource();}
 $("releaseTab").onclick=$("releaseBacking").onclick=()=>{if(!busy())releaseBackingSource();};
 function watchBacking(second){for(const t of second.getTracks())t.addEventListener("ended",()=>{if(backStream!==second&&sharedTab!==second)return;if(recorder){pendingFailure="Backing source disconnected.";stopRecording();}else{releaseBackingSource();message("Backing disconnected. Vocal and camera are still connected.");}},{once:true});}
@@ -263,7 +293,7 @@ async function connect(){
 $("connect").onclick=$("emptyConnect").onclick=connect;
 function chooseSource(t){
  if(busy()||connecting||!descriptions[t])return;
- if(t!==backingType){releaseBackingSource();$("backInput").value="";backingSignalSeen=false;}
+ if(t!==backingType){releaseBackingSource();tabError="";tabBasicRetry=false;$("backInput").value="";backingSignalSeen=false;}
  backingType=t;for(const b of $("sourceButtons").querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.dataset.source===t));
  $("sourceDesc").textContent=descriptions[t];$("externalLinks").hidden=t!=="web";$("endpointPanel").hidden=!endpointMode();$("localPanel").hidden=t!=="local";
  if(t!=="local")backing.pause();message(t==="web"?"Paste a link or share an already open tab.":descriptions[t]);sync();
@@ -371,7 +401,7 @@ function stopRecording(){
  try{if(recorder.state!=="inactive")recorder.stop()}
  catch(e){pendingFailure=e.message;finishTake(recorder)}
 }
-$("record").onclick=startRecording;$("stop").onclick=stopRecording;$("rights").onchange=sync;$("takeType").onchange=sync;
+$("record").onclick=startRecording;$("stop").onclick=stopRecording;$("rights").onchange=()=>{if($("rights").checked&&tabError.startsWith("Tick the recording"))tabError="";sync();};$("takeType").onchange=sync;
 $("recordFormat").onchange=()=>{$("formatLabel").textContent=$("recordFormat").value.toUpperCase()};
 $("full").onclick=()=>{if(document.fullscreenElement)document.exitFullscreen?.();else $("view").requestFullscreen?.()?.catch(e=>message("Full screen unavailable: "+e.message))};
 function renderTakes(){
