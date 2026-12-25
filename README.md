@@ -1,4 +1,6 @@
-# ZI VocalRoom Bridge v0.4.1 — Windows VST3 development beta
+# ZI VocalRoom Bridge v0.4.2 — Windows VST3 development beta
+
+**v0.4.2:** Restores the v0.3 normal browser-tab capture preferences (echo cancellation, noise suppression and automatic gain control disabled). Preserves v0.4.1 capture error handling, independent headphone volume and editor. The tab panel shows browser-reported channels and sample rate, when available. Two reported channels do not prove stereo content. No stereo widening or synthetic channels are added.
 
 Bridge is a stereo passthrough insert that copies processed audio from a DAW bus to its own local browser recorder. It does **not** create or change your vocal sound. The plugin editor serves a self-contained copy of VocalRoom v0.8.1 on an ephemeral 127.0.0.1 port. It does not need a remote server, virtual cable, microphone capture, or separate native service for its vocal connection. Your public GitHub Pages website is unchanged.
 

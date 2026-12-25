@@ -70,6 +70,8 @@ function sync(){
  $("connectBacking").disabled=!connected||connecting||busy()||!!backTrack||!$("backInput").value||!endpointMode();
  $("refreshBacking").disabled=connecting||busy();$("releaseBacking").disabled=connecting||busy()||!backTrack||!!sharedTab;
  $("url").disabled=connecting||busy();$("openWebsite").disabled=connecting||busy()||!validWebsiteURL();
+ const tabSettings=sharedTab?.getAudioTracks()[0]?.getSettings();
+ $("tabAudioInfo").textContent=tabSettings?((tabSettings.channelCount===2?"2 channels · stereo format":tabSettings.channelCount===1?"1 channel · mono":tabSettings.channelCount?tabSettings.channelCount+" channels":"Channel count not reported")+(tabSettings.sampleRate?" · "+tabSettings.sampleRate+" Hz":"")):"";
  $("tabMix").hidden=!sharedTab;$("localMonitorMix").hidden=backingType!=="local"||!localURL;$("endpointMonitorNote").hidden=!endpointMode();
  $("emptyConnect").disabled=$("connect").disabled;
  $("disconnect").disabled=!(connected||connecting)||busy();
@@ -211,7 +213,7 @@ async function shareAuthorizedTab(basic=false){
  try{
   // Keep the call directly in the click event; never await another operation first.
   // Basic capture is an explicit new click because failed calls consume user activation.
-  const constraints=basic?{video:true,audio:true}:{video:{displaySurface:"browser"},audio:{suppressLocalAudioPlayback:true},selfBrowserSurface:"exclude"};
+  const constraints=basic?{video:true,audio:true}:{video:{displaySurface:"browser"},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,suppressLocalAudioPlayback:true},preferCurrentTab:false,selfBrowserSurface:"exclude",systemAudio:"exclude"};
   display=await navigator.mediaDevices.getDisplayMedia(constraints);
   if(request!==tabRequest){display.getTracks().forEach(t=>t.stop());return;}
   if(!display.getAudioTracks().some(t=>t.readyState==="live"))throw Error("No tab audio was shared. Select a browser tab and enable Share tab audio in the picker.");
