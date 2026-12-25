@@ -1,0 +1,38 @@
+name: Build VocalRoom Bridge Windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Configure
+        run: cmake -S . -B build -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 2
+
+      - name: Native tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Web tests
+        run: |
+          node Web/test-logic.cjs
+          node Web/test-stems.cjs
+          node Web/test-bridge.cjs
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ZI-VocalRoom-Bridge-Windows-x64-VST3
+          path: build/VocalRoomBridge_artefacts/Release/VST3/
+          if-no-files-found: error
